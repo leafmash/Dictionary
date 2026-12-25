@@ -2,12 +2,32 @@ name: Build APK
 on:
   push:
     branches: [main]
+    paths: ["drop/**.zip"]
   workflow_dispatch:
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Unpack newest zip
+        run: |
+          zip_file=$(git ls-files -z 'drop/*.zip' | while IFS= read -r -d '' file; do
+            printf '%s\t%s\n' "$(git log -1 --format=%ct -- "$file")" "$file"
+          done | sort -rn | head -n 1 | cut -f 2-)
+          if [ -z "$zip_file" ]; then
+            echo "::error::No zip file found in the drop folder"
+            exit 1
+          fi
+          echo "Building $zip_file"
+          unzip -q "$zip_file" -d "$RUNNER_TEMP/source"
+          settings=$(find "$RUNNER_TEMP/source" -name 'settings.gradle*' -not -path '*/__MACOSX/*' | head -n 1)
+          if [ -z "$settings" ]; then
+            echo "::error::The zip has no Android project"
+            exit 1
+          fi
+          echo "PROJECT_DIR=$(dirname "$settings")" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -15,8 +35,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - run: gradle assembleDebug
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+      - name: Build APK
+        run: gradle -p "$PROJECT_DIR" assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: shobdo-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: app-apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
